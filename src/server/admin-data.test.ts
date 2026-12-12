@@ -7,9 +7,17 @@ vi.mock("@/server/supabase", () => ({
   isDemoMode: () => false,
   getSupabaseAdmin: () => ({
     from: (table: string) => {
+      const rows = mocks.tables[table] ?? [];
+      let data = rows.slice(0, 1000);
+      let count: number | null = null;
       const query = {
-        select: () => query, eq: () => query, in: () => query, is: () => query, order: () => query, limit: () => query,
-        then: (resolve: (value: unknown) => unknown) => Promise.resolve({ data: mocks.tables[table] ?? [], error: null }).then(resolve),
+        range: (from: number, to: number) => { data = rows.slice(from, to + 1); return query; },
+        select: (_fields: string, options?: { count: string }) => {
+          if (options?.count === "exact") count = rows.length;
+          return query;
+        },
+        eq: () => query, in: () => query, is: () => query, order: () => query, limit: () => query,
+        then: (resolve: (value: unknown) => unknown) => Promise.resolve({ data, count, error: null }).then(resolve),
       };
       return query;
     },
@@ -84,4 +92,24 @@ describe("종료 기수 정산", () => {
     expect(data.participants[0].penaltyAmount).toBe(8000);
     expect(data.weeklyPenalty).toMatchObject({ missedCount: 4, amount: 8000, participantCount: 1 });
   });
+});
+
+it("includes older submissions and exemptions beyond 1,000 rows in refunds", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-09-03T12:00:00Z"));
+  mocks.tables = {
+    challenges: [{ id: 1, start_date: "2026-09-01", end_date: "2026-12-31", penalty_start_date: "2026-09-01", default_fee: 80000, default_penalty: 2000, is_active: true }],
+    participants: [{ id: 1, name: "Test", joined_at: "2026-09-01", left_at: null, paid_amount: 80000, paid_at: "2026-09-01", refunded_amount: null, is_active: true }],
+    penalty_rates: [{ effective_from: "2026-09-01", amount: 2000 }],
+    submissions: Array.from({ length: 1001 }, (_, i) => ({
+      id: 1001 - i, participant_id: 1, submitted_at: i === 1000 ? "2026-09-01T01:00:00Z" : "2026-09-03T01:00:00Z",
+    })),
+    exemptions: Array.from({ length: 1001 }, (_, i) => ({
+      id: 1001 - i, participant_id: 1001 - i, exemption_date: "2026-09-02",
+    })),
+  };
+  const data = await getAdminData("2026-09", "1", { authenticated: true, operatorId: "1", operatorName: "Test" });
+  expect(data.submissions).toHaveLength(1001);
+  expect(data.exemptions).toHaveLength(1001);
+  expect(data.participants[0]).toMatchObject({ completedDays: 2, exemptDays: 1, missedDays: 0, penaltyAmount: 0, expectedRefund: 80000 });
 });

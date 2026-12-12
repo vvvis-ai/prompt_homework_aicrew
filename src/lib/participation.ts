@@ -3,5 +3,5 @@ export function isVoluntarySharingChallenge(
   challenge: { is_active: boolean; end_date: string },
   today: string,
 ): boolean {
-  return !challenge.is_active && challenge.end_date < today;
+  return challenge.end_date < today;
 }

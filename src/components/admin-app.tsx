@@ -26,6 +26,7 @@ import {
 import Link from "next/link";
 import { HtmlSubmissionPreview } from "./html-submission-preview";
 import type { AdminData, AdminParticipant, DailyStatus, PaymentStatus, Submission } from "@/lib/types";
+import { RefundPanel, ScheduleCheck } from "./refund-panel";
 import { HabitOverview } from "./habit-admin";
 import { AiAdmin } from "./ai-admin";
 import { kstDateKey, kstDateTimeLocalValue, kstLocalDateTimeToIso } from "@/lib/time";
@@ -249,10 +250,16 @@ export function AdminApp() {
           <ErrorMessage message={message} />
           <div className="mt-4">
             {tab === "overview" && <><HabitOverview data={data} /><details className="mt-5"><summary className="cursor-pointer p-3 text-sm font-bold text-slate-500">조회 월 상세 통계·정산 보기</summary><Overview data={data} /></details></>}
-            {tab === "participants" && <Participants data={data} mutate={mutate} />}
+            {tab === "participants" && <>
+              <Participants key={data.challenge?.id} data={data} mutate={mutate} />
+              {data.challenge && <details key={data.challenge.id} className="mt-5">
+                <summary className="cursor-pointer p-3 text-sm font-bold text-slate-600">예치금 반환 내역 및 기록</summary>
+                <RefundPanel data={data} mutate={mutate} busy={busy} />
+              </details>}
+            </>}
             {tab === "matrix" && <Matrix data={data} />}
             {tab === "submissions" && <Submissions key={data.challenge?.id} data={data} mutate={mutate} />}
-            {tab === "settings" && <div className="grid gap-5"><AiAdmin /><SettingsPanel data={data} mutate={mutate} /></div>}
+            {tab === "settings" && <div className="grid gap-5"><ScheduleCheck data={data} /><AiAdmin /><SettingsPanel data={data} mutate={mutate} /></div>}
             {tab === "audit" && <Audit data={data} />}
           </div>
         </section>
@@ -311,7 +318,7 @@ function Participants({ data, mutate }: { data: AdminData; mutate: (path: string
     if (ok) setEditing(null);
   }
   async function remove(person: AdminParticipant) {
-    if (!window.confirm(`${person.name} 참가자를 삭제할까요?\n\n제출 또는 면제 기록이 있는 참가자는 삭제되지 않으며, 퇴장일 입력을 이용해야 합니다.`)) return;
+    if (!window.confirm(`${person.name} 참가자를 삭제할까요?\n\n납부·반환·제출·면제 기록이 있는 참가자는 삭제되지 않으며, 퇴장일 입력을 이용해야 합니다.`)) return;
     setSaving(true);
     const ok = await mutate(`/api/admin/participants/${person.id}`, "DELETE", { challengeId: challenge!.id, confirm: "DELETE" }, "참가자를 삭제했습니다.");
     setSaving(false);
@@ -351,11 +358,11 @@ function Participants({ data, mutate }: { data: AdminData; mutate: (path: string
             <label className="grid gap-1.5 text-sm font-bold">퇴장일 (YYYY-MM-DD)<input className="form-input" name="leftAt" type="date" defaultValue={editing.leftAt ?? ""} min={editing.joinedAt} /><span className="text-xs font-normal text-slate-500">참여 중이면 비워 두세요.</span></label>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <label className="grid gap-1.5 text-sm font-bold">실제 납부액<input className="form-input" name="paidAmount" type="number" min="0" defaultValue={editing.paidAmount} required /></label>
-            <label className="grid gap-1.5 text-sm font-bold">납부 확인일 (미납이면 비움)<input className="form-input" name="paidAt" type="date" defaultValue={editing.paidAt ?? ""} max={kstDateKey()} /><span className="text-xs font-normal text-slate-500">현재 상태: {paymentLabels[editing.paymentStatus]}</span></label>
+            <label className="grid gap-1.5 text-sm font-bold">실제 납부액<input className="form-input" name="paidAmount" type="number" min="0" readOnly={editing.refundedAmount !== null} defaultValue={editing.paidAmount} required /></label>
+            <label className="grid gap-1.5 text-sm font-bold">납부 확인일 (미납이면 비움)<input className="form-input" name="paidAt" type="date" readOnly={editing.refundedAmount !== null} defaultValue={editing.paidAt ?? ""} max={kstDateKey()} /><span className="text-xs font-normal text-slate-500">현재 상태: {paymentLabels[editing.paymentStatus]}</span></label>
           </div>
           <div className="mt-2 flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
-            <button type="button" className="filter-button !border-rose-200 !text-rose-700" disabled={saving} onClick={() => void remove(editing)}><Trash2 size={16} />참가자 삭제</button>
+            <button type="button" className="filter-button !border-rose-200 !text-rose-700" disabled={saving || editing.paidAmount > 0 || !!editing.paidAt || editing.refundedAmount !== null} onClick={() => void remove(editing)}><Trash2 size={16} />참가자 삭제</button>
             <div className="flex gap-2"><button type="button" className="filter-button" disabled={saving} onClick={() => setEditing(null)}>취소</button><button type="submit" className="primary-button !w-auto" disabled={saving}>{saving ? "저장 중..." : "저장"}</button></div>
           </div>
         </form>

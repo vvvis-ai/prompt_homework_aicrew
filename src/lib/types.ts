@@ -134,6 +134,8 @@ export type AdminSessionView = {
 
 export type AdminParticipant = Participant & {
   refundedAmount: number | null;
+  refundedOn?: string | null;
+  refundedBy?: string | null;
   paidAmount: number;
   paidAt: string | null;
   paymentStatus: PaymentStatus;

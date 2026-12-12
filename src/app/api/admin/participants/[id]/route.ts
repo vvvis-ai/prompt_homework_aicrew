@@ -74,11 +74,12 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     const { data: before, error } = await ctx.db
       .from("participants")
       .delete()
+      .eq("paid_amount", 0).is("paid_at", null).is("refunded_amount", null)
       .eq("id", id)
       .eq("challenge_id", body.challengeId)
       .select("id,challenge_id,name,affiliation,joined_at,left_at,paid_amount,paid_at,is_active")
       .single();
-    if (error) throw error;
+    if (error) throw new Error("납부·반환 기록이 있는 참가자는 삭제할 수 없습니다. 비활성화를 이용해 주세요.");
     await writeAudit({ challengeId: body.challengeId, operatorId: ctx.operatorId, action: "delete", entityType: "participant", entityId: id, before });
     return Response.json({ ok: true });
   } catch (error) {

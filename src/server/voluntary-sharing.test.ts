@@ -80,6 +80,15 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("종료 기수 자율 공유", () => {
+  it("다음 기수 전환 전에도 종료 다음날부터 자율 공유만 허용한다", async () => {
+    vi.setSystemTime(new Date("2027-01-01T00:00:00Z"));
+    const data = await getAppData({ participantId: "10" });
+    expect(data).toMatchObject({ sharingOnly: true, penaltyNotice: null, todayStatus: "not_enrolled" });
+    expect(data.participants.filter(p => p.id === "10")).toHaveLength(1);
+    expect(await (await POST(request("10"))).json()).toMatchObject({ sharingOnly: true, onTime: false });
+    expect((await POST(request("11"))).status).toBe(403);
+  });
+
   it("HTML 제출도 숙제에 반영하고 피드에는 원문 대신 파일명과 갱신 시각을 전달한다", async () => {
     const body = new FormData();
     body.set("participantId", "10"); body.set("password", "test-password");

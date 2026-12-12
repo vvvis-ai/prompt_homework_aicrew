@@ -1,0 +1,25 @@
+name: Dashboard checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DEMO_MODE: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: node scripts/test-refunds.mjs
+      - run: node scripts/test-dashboard-cache.mjs
+      - run: node scripts/test-html-database.mjs
+      - run: npm run test:ai-db
+      - run: npm run build:vinext

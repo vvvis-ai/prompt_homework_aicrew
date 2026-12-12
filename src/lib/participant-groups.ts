@@ -20,7 +20,7 @@ export function groupParticipants(
           id: String(person.id),
           name: person.name,
           affiliation: person.affiliation,
-          selectable: (challenge.is_active && person.is_active) || isVoluntarySharingChallenge(challenge, today),
+          selectable: challenge.is_active ? person.is_active : isVoluntarySharingChallenge(challenge, today),
         })),
     }));
 }

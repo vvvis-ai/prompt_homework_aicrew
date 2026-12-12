@@ -1,11 +1,11 @@
 import "server-only";
+import { allRows } from "@/server/all-rows";
 import { recentMisses, weekDates } from "@/lib/habits";
 
 import {
   calculateParticipantStatuses,
   calculatePenalty,
   calculateStreak,
-  evaluateDailyStatus,
   paymentStatusFor,
   summarizeStatuses,
 } from "@/lib/business";
@@ -168,9 +168,15 @@ export async function getAdminData(
   }
   const challengeIdNumber = chosen.id;
   const results = await Promise.all([
-    db.from("participants").select("id,name,affiliation,joined_at,left_at,paid_amount,paid_at,refunded_amount,is_active").eq("challenge_id", challengeIdNumber).order("name"),
-    db.from("submissions").select("id,participant_id,title,url,description,submitted_at,is_featured,html_file_name,updated_at").eq("challenge_id", challengeIdNumber).order("submitted_at", { ascending: false }),
-    db.from("exemptions").select("id,participant_id,exemption_date,reason").eq("challenge_id", challengeIdNumber).order("exemption_date", { ascending: false }),
+    db.from("participants").select("id,name,affiliation,joined_at,left_at,paid_amount,paid_at,refunded_amount,refunded_on,refunded_by,is_active").eq("challenge_id", challengeIdNumber).order("name"),
+    allRows((from, to) => db.from("submissions")
+      .select("id,participant_id,title,url,description,submitted_at,is_featured,html_file_name,updated_at", { count: "exact" })
+      .eq("challenge_id", challengeIdNumber)
+      .order("submitted_at", { ascending: false }).order("id", { ascending: false }).range(from, to)),
+    allRows((from, to) => db.from("exemptions")
+      .select("id,participant_id,exemption_date,reason", { count: "exact" })
+      .eq("challenge_id", challengeIdNumber)
+      .order("exemption_date", { ascending: false }).order("id", { ascending: false }).range(from, to)),
     db.from("excluded_dates").select("id,excluded_date,reason,source").eq("challenge_id", challengeIdNumber).order("excluded_date"),
     db.from("penalty_rates").select("id,amount,effective_from").eq("challenge_id", challengeIdNumber).order("effective_from"),
     db.from("notices").select("id,title,content,is_pinned,created_at").eq("challenge_id", challengeIdNumber).order("is_pinned", { ascending: false }).order("created_at", { ascending: false }),
@@ -222,6 +228,7 @@ export async function getAdminData(
   const habit: AdminData["habit"] = [];
   const currentWeek = new Set(weekDates(today));
   const weeklyPenalty = { missedCount: 0, amount: 0, participantCount: 0 };
+  const statuses = new Map<string, Map<string, DailyStatus>>();
   const participants = participantRows.map((row) => {
     const id = String(row.id);
     const participantSubmissions = submissions
@@ -243,6 +250,7 @@ export async function getAdminData(
       exemptionDates,
       submittedAt: participantSubmissions,
     });
+    statuses.set(id, new Map(allStatuses.map(day => [day.date, day.status])));
     const monthly = allStatuses.filter((item) => item.date.startsWith(selectedMonth));
     habit.push({ participantId: id, name: row.name, active: row.is_active && row.joined_at <= today && (!row.left_at || today < row.left_at) && chosen.start_date <= today && today <= chosen.end_date,
       recentMisses: recentMisses(allStatuses),
@@ -271,6 +279,8 @@ export async function getAdminData(
         paidAt: row.paid_at,
         fee: Number(chosen.default_fee),
       }),
+      refundedOn: row.refunded_on ?? null,
+      refundedBy: row.refunded_by ? operatorName.get(String(row.refunded_by)) ?? `운영자 #${row.refunded_by}` : null,
       refundedAmount: row.refunded_amount === null ? null : Number(row.refunded_amount),
       isActive: row.is_active,
       ...summary,
@@ -284,34 +294,16 @@ export async function getAdminData(
       expectedRefund: paidAmount - penaltyAmount,
     };
   });
+  // The calendar and the refund calculation must use the same daily decisions.
   const matrix = participantRows.map((row) => {
     const id = String(row.id);
-    const submittedAt = submissions
-      .filter((submission) => submission.participantId === id)
-      .map((submission) => submission.submittedAt);
-    const exemptionDates = new Set(
-      exemptionRows.filter((item) => item.participant_id === row.id).map((item) => item.exemption_date),
-    );
+    const history = statuses.get(id);
     return {
       participantId: id,
       name: row.name,
-      days: Object.fromEntries(
-        days.map((date) => [
-          date,
-          evaluateDailyStatus({
-            dateKey: date,
-            now,
-            joinedAt: row.joined_at,
-            leftAt: row.left_at,
-            challengeStart: chosen.start_date,
-            challengeEnd: chosen.end_date,
-            penaltyStart: chosen.penalty_start_date,
-            excludedDates,
-            exemptionDates,
-            submittedAt,
-          }),
-        ]),
-      ) as Record<string, DailyStatus>,
+      days: Object.fromEntries(days.map(date => [
+        date, history?.get(date) ?? (date > today ? "future" : "not_enrolled"),
+      ])) as Record<string, DailyStatus>,
     };
   });
   const todayRows = participantRows.map((row) => {
@@ -321,24 +313,7 @@ export async function getAdminData(
     return {
       participantId,
       name: row.name,
-      status: evaluateDailyStatus({
-        dateKey: today,
-        now,
-        joinedAt: row.joined_at,
-        leftAt: row.left_at,
-        challengeStart: chosen.start_date,
-        challengeEnd: chosen.end_date,
-        penaltyStart: chosen.penalty_start_date,
-        excludedDates,
-        exemptionDates: new Set(
-          exemptionRows
-            .filter((item) => item.participant_id === row.id)
-            .map((item) => item.exemption_date),
-        ),
-        submittedAt: submissions
-          .filter((submission) => submission.participantId === participantId)
-          .map((submission) => submission.submittedAt),
-      }),
+      status: statuses.get(participantId)?.get(today) ?? "not_enrolled" as DailyStatus,
       linkCount: submissions.filter(
         (submission) =>
           submission.participantId === participantId &&

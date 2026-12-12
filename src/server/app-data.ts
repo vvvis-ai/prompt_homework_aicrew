@@ -1,4 +1,5 @@
 import "server-only";
+import { allRows } from "@/server/all-rows";
 import { groupParticipants } from "@/lib/participant-groups";
 import { buildChallengeProgress, buildPersonalProgress } from "@/lib/challenge-progress";
 import { isVoluntarySharingChallenge } from "@/lib/participation";
@@ -180,7 +181,7 @@ function buildData(
   const participants = [...participantRows.filter((participant) => participant.is_active), ...sharingParticipants].map(toParticipant);
   const selectedParticipant =
     participants.find((participant) => participant.id === query.participantId) ?? null;
-  const sharingOnly = sharingParticipants.some((participant) => String(participant.id) === selectedParticipant?.id);
+  const sharingOnly = (!!selectedParticipant && today > challenge.endDate) || sharingParticipants.some((participant) => String(participant.id) === selectedParticipant?.id);
   const participantName = new Map(
     [...participantRows, ...sharingParticipants].map((participant) => [String(participant.id), participant.name]),
   );
@@ -386,17 +387,6 @@ function demoRows(now: Date) {
 }
 
 // Read every page so long-running challenges do not silently lose older records.
-async function allRows<T>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>) {
-  const rows: T[] = [];
-  const size = 1000;
-  for (let from = 0; ; from += size) {
-    const result = await page(from, from + size - 1);
-    if (result.error) throw result.error;
-    rows.push(...(result.data ?? []));
-    if ((result.data?.length ?? 0) < size) return { data: rows, error: null };
-  }
-}
-
 export async function getAppData(query: AppQuery): Promise<AppData> {
   const now = new Date();
   if (isDemoMode()) {
@@ -499,7 +489,7 @@ async function loadDashboard(now: Date) {
   if (rosterChallengeError) throw rosterChallengeError;
   if (rosterMemberError) throw rosterMemberError;
   const sharingChallengeIds = (rosterChallenges ?? [])
-    .filter((row) => isVoluntarySharingChallenge(row, kstDateKey(now))).map((row) => row.id);
+    .filter((row) => row.id !== challengeId && isVoluntarySharingChallenge(row, kstDateKey(now))).map((row) => row.id);
   const sharingParticipants = (rosterMembers ?? []).filter((row) => sharingChallengeIds.includes(row.challenge_id));
   const [{ data: participants, error: participantsError }, { data: submissions, error: submissionsError }, { data: exemptions, error: exemptionsError }, { data: excluded, error: excludedError }, { data: notices, error: noticesError }] =
     await Promise.all([

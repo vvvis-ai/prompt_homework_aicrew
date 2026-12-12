@@ -64,6 +64,9 @@ export async function POST(request: Request) {
     if (!challenge) return Response.json({ error: "기수를 찾을 수 없습니다." }, { status: 403 });
     const today = kstDateKey(now);
     const sharingOnly = isVoluntarySharingChallenge(challenge, today);
+    if (sharingOnly && challenge.is_active && !participant.is_active) {
+      return Response.json({ error: "비활성 참가자입니다." }, { status: 403 });
+    }
     if (!sharingOnly && (!challenge.is_active || !participant.is_active || today < challenge.start_date || today > challenge.end_date || today < participant.joined_at || (participant.left_at && today >= participant.left_at))) {
       return Response.json({ error: "현재 이 기수에 참여 중인 참가자가 아닙니다." }, { status: 403 });
     }
