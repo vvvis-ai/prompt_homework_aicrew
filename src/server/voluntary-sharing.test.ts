@@ -44,6 +44,8 @@ import { getAppData } from "./app-data";
 import { POST } from "@/app/api/submissions/route";
 import { calculateParticipantStatuses, calculatePenalty } from "@/lib/business";
 
+let fixtureSequence = 0;
+
 function invalidateSnapshot() {
   const row = mocks.tables.dashboard_snapshot[0];
   row.revision = `${row.revision}x`;
@@ -61,7 +63,7 @@ beforeEach(() => {
   mocks.inserted.mockClear();
   mocks.reads.mockClear();
   mocks.tables = {
-    dashboard_snapshot: [{ id: true, revision: "initial", payload: null, valid_until: null, format_version: 0 }],
+    dashboard_snapshot: [{ id: true, revision: `initial-${++fixtureSequence}`, payload: null, valid_until: null, format_version: 0 }],
     challenges: [
       { id: 1, name: "2기", is_active: true, start_date: "2026-09-01", end_date: "2026-12-31", penalty_start_date: "2026-09-14" },
       { id: 2, name: "1기", is_active: false, start_date: "2026-01-07", end_date: "2026-06-30" },

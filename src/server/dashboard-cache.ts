@@ -18,6 +18,29 @@ export function dashboardExpiry(now: Date, futureSubmissionTimes: string[] = [])
 }
 
 type Loaded<T> = { value: T; validUntil: string };
+type SnapshotMetadata = {
+  revision: string;
+  format_version: number;
+  valid_until: string | null;
+  built_at: string | null;
+};
+type SnapshotRow = SnapshotMetadata & { payload: Json | null };
+
+// At most one snapshot per Worker isolate, never in a public HTTP cache.
+// Every reuse requires a fresh database metadata read. No cross-request I/O
+// promises, TTL-based guessing, or stale data on a metadata failure.
+let localSnapshot: SnapshotRow | undefined;
+const METADATA_COLUMNS = "revision,valid_until,format_version,built_at" as const;
+
+function isCurrent(row: SnapshotMetadata, now: Date) {
+  return row.format_version === FORMAT_VERSION && row.valid_until !== null &&
+    Date.parse(row.valid_until) > now.getTime();
+}
+
+function matches(left: SnapshotMetadata, right: SnapshotMetadata) {
+  return left.revision === right.revision && left.format_version === right.format_version &&
+    left.valid_until === right.valid_until && left.built_at !== null && left.built_at === right.built_at;
+}
 
 /** One database snapshot is shared by all Workers and all query filters.
  * A trigger changes the revision in the same transaction as every source edit.
@@ -28,21 +51,36 @@ export async function dashboardSnapshot<T>(load: (now: Date) => Promise<Loaded<T
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let cached;
     try {
+      // Capture the local row before awaiting I/O: another request may update
+      // the module variable while the metadata query is in flight.
+      const local = localSnapshot;
+      if (local && isCurrent(local, new Date())) {
+        const metadata = await db.from("dashboard_snapshot")
+          .select(METADATA_COLUMNS).eq("id", true).single();
+        if (metadata.error) throw metadata.error;
+        const now = new Date();
+        if (metadata.data && matches(local, metadata.data) && isCurrent(local, now)) {
+          console.info("dashboard local snapshot hit");
+          return { value: local.payload as unknown as T, now };
+        }
+      }
       const result = await db.from("dashboard_snapshot")
-        .select("revision,payload,valid_until,format_version").eq("id", true).single();
+        .select("revision,payload,valid_until,format_version,built_at").eq("id", true).single();
       if (result.error) throw result.error;
       cached = result.data;
     } catch {
+      localSnapshot = undefined;
       // A cache outage or a rolling schema deployment must not take the feed down.
       console.warn("dashboard cache read unavailable; using fresh data");
       break;
     }
     const now = new Date();
-    if (cached?.payload && cached.format_version === FORMAT_VERSION &&
-      cached.valid_until && Date.parse(cached.valid_until) > now.getTime()) {
+    if (cached?.payload && isCurrent(cached, now)) {
+      localSnapshot = cached;
       console.info("dashboard snapshot hit");
       return { value: cached.payload as unknown as T, now };
     }
+    localSnapshot = undefined;
     const loaded = await load(now);
     if (Date.parse(loaded.validUntil) <= Date.now()) continue;
     try {
