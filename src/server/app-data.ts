@@ -64,7 +64,10 @@ type NoticeRow = {
   created_at: string;
 };
 
+type SubmissionIndex = Pick<SubmissionRow, "id" | "participant_id" | "submitted_at" | "is_featured">;
 type AppQuery = {
+  view?: "home" | "feed" | "growth" | "submit";
+  saved?: string;
   participantId?: string | null;
   date?: string;
   month?: string;
@@ -100,7 +103,7 @@ function previousMonthKey(monthKey: string) {
 
 function prepareStatistics(
   now: Date, challengeRow: ChallengeRow, participantRows: ParticipantRow[],
-  submissionRows: SubmissionRow[], exemptions: ExemptionRow[], excludedRows: ExcludedRow[],
+  submissionRows: SubmissionIndex[], exemptions: ExemptionRow[], excludedRows: ExcludedRow[],
   sharingParticipants: ParticipantRow[],
 ) {
   const today = kstDateKey(now);
@@ -462,8 +465,9 @@ export async function getAppData(query: AppQuery): Promise<AppData> {
     };
   }
   if (!rows) throw new Error("Missing dashboard snapshot");
+  const details = await submissionDetails(rows, query, snapshot.now);
   const data = buildData(
-    query, snapshot.now, rows.challenge, rows.participants, rows.submissions,
+    query, snapshot.now, rows.challenge, rows.participants, details,
     rows.exemptions, rows.excluded, rows.notices, false,
     rows.penaltyRates, rows.sharingParticipants, rows.prepared,
   );
@@ -494,7 +498,7 @@ async function loadDashboard(now: Date) {
   const [{ data: participants, error: participantsError }, { data: submissions, error: submissionsError }, { data: exemptions, error: exemptionsError }, { data: excluded, error: excludedError }, { data: notices, error: noticesError }] =
     await Promise.all([
       db.from("participants").select("id,name,affiliation,joined_at,left_at,is_active").eq("challenge_id", challengeId).order("name"),
-      allRows((from, to) => db.from("submissions").select("id,participant_id,title,url,description,submitted_at,is_featured,html_file_name,updated_at").in("challenge_id", [challengeId, ...sharingChallengeIds]).gte("submitted_at", new Date(`${challenge.start_date}T00:00:00+09:00`).toISOString()).order("submitted_at").order("id").range(from, to)),
+      allRows((from, to) => db.from("submissions").select("id,participant_id,submitted_at,is_featured").in("challenge_id", [challengeId, ...sharingChallengeIds]).gte("submitted_at", new Date(`${challenge.start_date}T00:00:00+09:00`).toISOString()).order("submitted_at").order("id").range(from, to)),
       allRows((from, to) => db.from("exemptions").select("participant_id,exemption_date").eq("challenge_id", challengeId).order("id").range(from, to)),
       db.from("excluded_dates").select("excluded_date").eq("challenge_id", challengeId),
       db.from("notices").select("id,title,content,is_pinned,created_at").eq("challenge_id", challengeId).order("is_pinned", { ascending: false }).order("created_at", { ascending: false }),
@@ -516,4 +520,48 @@ async function loadDashboard(now: Date) {
     prepared: prepareStatistics(now, challenge, participants ?? [], visibleSubmissions, exemptions ?? [], excluded ?? [], sharingParticipants),
     validUntil: dashboardExpiry(now, (submissions ?? []).map((row) => row.submitted_at)),
   };
+}
+
+// A new validated snapshot object invalidates all detail entries. No shared
+// HTTP cache, user-specific responses or in-flight promises across requests.
+type Dashboard = NonNullable<Awaited<ReturnType<typeof loadDashboard>>>;
+const detailCache = new WeakMap<Dashboard, Map<number, SubmissionRow>>();
+
+async function submissionDetails(rows: Dashboard, query: AppQuery, now: Date) {
+  const today = kstDateKey(now);
+  const month = query.month ?? today.slice(0, 7);
+  const date = query.date ?? today;
+  const saved = query.saved === undefined ? null : new Set(query.saved.split(","));
+  const selected = [...rows.participants.filter(p => p.is_active), ...rows.sharingParticipants]
+    .find(p => String(p.id) === query.participantId);
+  const wanted = rows.submissions.filter(row => {
+    const day = rows.prepared.submissionDates[row.id];
+    // Legacy clients expect full personal history. New clients request it
+    // only on Growth. The calendar needs only the selected month.
+    if (selected && row.participant_id === selected.id &&
+        (!query.view || query.view === "growth" || day.startsWith(month))) return true;
+    return (!query.view || query.view === "feed") && (date === "all" || day === date) &&
+      (!query.featuredOnly || row.is_featured) && (!saved || saved.has(String(row.id)));
+  });
+  const cache = detailCache.get(rows) ?? new Map<number, SubmissionRow>();
+  detailCache.set(rows, cache);
+  const missing = wanted.filter(row => !cache.has(row.id)).map(row => row.id);
+  const found = new Map<number, SubmissionRow>();
+  for (let offset = 0; offset < missing.length; offset += 150) {
+    const ids = missing.slice(offset, offset + 150);
+    const { data, error } = await getSupabaseAdmin().from("submissions")
+      .select("id,participant_id,title,url,description,submitted_at,is_featured,html_file_name,updated_at")
+      .in("id", ids);
+    if (error) throw error;
+    if (data.length !== ids.length) throw new Error("Submission list changed during lookup");
+    for (const row of data) found.set(row.id, row);
+  }
+  const details = wanted.map(index => {
+    const row = found.get(index.id) ?? cache.get(index.id);
+    if (!row || row.participant_id !== index.participant_id || row.submitted_at !== index.submitted_at ||
+        row.is_featured !== index.is_featured) throw new Error("Submission changed during lookup");
+    return row;
+  });
+  for (const [id, row] of found) cache.set(id, row);
+  return details;
 }
