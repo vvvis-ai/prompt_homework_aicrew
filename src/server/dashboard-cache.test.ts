@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), select: vi.fn() }));
+const mocks = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), select: vi.fn(), update: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/server/supabase", () => ({ getSupabaseAdmin: () => ({
   from: () => {
     const q = {
-      select: (columns: string) => { mocks.select(columns); return q; }, eq: () => q, update: () => q,
+      select: (columns: string) => { mocks.select(columns); return q; }, eq: () => q, update: (value: unknown) => { mocks.update(value); return q; },
       single: () => mocks.read(), maybeSingle: () => mocks.write(),
     };
     return q;
@@ -14,7 +14,7 @@ vi.mock("@/server/supabase", () => ({ getSupabaseAdmin: () => ({
 import { dashboardExpiry, dashboardSnapshot } from "./dashboard-cache";
 
 const now = new Date("2026-10-22T12:00:00Z");
-const row = { revision: "r1", payload: null, format_version: 1, valid_until: null, built_at: now.toISOString() };
+const row = { revision: "r1", payload: null, format_version: 2, valid_until: null, built_at: now.toISOString() };
 let sequence = 0;
 const load = vi.fn(async () => ({ value: { count: 7 }, validUntil: dashboardExpiry(now) }));
 beforeEach(() => {
@@ -26,12 +26,26 @@ beforeEach(() => {
 });
 afterEach(async () => {
   mocks.read.mockResolvedValue({ data: { ...row, payload: null, valid_until: null }, error: null });
-  mocks.write.mockResolvedValue({ data: { revision: row.revision }, error: null });
+  mocks.write.mockRejectedValue(new Error("reset"));
   await dashboardSnapshot(load);
   vi.useRealTimers();
 });
 
 describe("snapshot consistency and failure recovery", () => {
+  it("compresses large statistics and restores them on a cold read", async () => {
+    const value = { entries: Array.from({ length: 1016 }, (_, id) => ({ id, date: "2026-12-31", status: "완료" })) };
+    await dashboardSnapshot(async () => ({ value, validUntil: dashboardExpiry(now) }));
+    const stored = mocks.update.mock.calls[0][0];
+    expect(JSON.stringify(stored.payload).length).toBeLessThan(JSON.stringify(value).length / 4);
+    mocks.read.mockResolvedValue({ data: { ...row, ...stored, revision: "cold" }, error: null });
+    expect((await dashboardSnapshot(load)).value).toEqual(value);
+    expect(load).not.toHaveBeenCalled();
+  });
+  it("does not fan out to source tables on a quota block", async () => {
+    mocks.read.mockResolvedValueOnce({ status: 402, error: { message: "blocked" }, data: null });
+    await expect(dashboardSnapshot(load)).rejects.toThrow("quota exceeded");
+    expect(load).not.toHaveBeenCalled();
+  });
   it("reuses a matching, unexpired snapshot", async () => {
     mocks.read.mockResolvedValue({ data: { ...row, payload: { count: 4 }, valid_until: dashboardExpiry(now) }, error: null });
     expect((await dashboardSnapshot(load)).value).toEqual({ count: 4 });

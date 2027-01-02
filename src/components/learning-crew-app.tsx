@@ -161,7 +161,7 @@ export function LearningCrewLoader() {
 
   useEffect(() => {
     const controller = new AbortController();
-    fetchAppData(new URLSearchParams(), controller.signal)
+    fetchAppData(new URLSearchParams({ view: "home" }), controller.signal)
       .then(setInitialData)
       .catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); });
     return () => controller.abort();
@@ -264,6 +264,7 @@ export function LearningCrewApp({ initialData }: { initialData: AppData }) {
 
   const savedOnly = feedTab === "saved";
   const featuredOnly = feedTab === "featured";
+  const savedIds = savedOnly && tab === "feed" ? bookmarks.filter(id => /^\d+$/.test(id)).join(",") : undefined;
   const queryDate = feedTab === "all" ? feedDate : "all";
 
   useEffect(() => {
@@ -289,11 +290,13 @@ export function LearningCrewApp({ initialData }: { initialData: AppData }) {
   }, []);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || (!participantId && !refreshAttempt)) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setBusy(true);
       const params = new URLSearchParams({
+        view: tab,
+        ...(savedIds !== undefined && savedIds.length <= 3000 ? { saved: savedIds } : {}),
         date: queryDate,
         month,
         featuredOnly: String(featuredOnly),
@@ -316,7 +319,7 @@ export function LearningCrewApp({ initialData }: { initialData: AppData }) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [featuredOnly, hydrated, month, participantId, queryDate, search, refreshAttempt]);
+  }, [tab, savedIds, featuredOnly, hydrated, month, participantId, queryDate, search, refreshAttempt]);
 
   useEffect(() => {
     if (!hydrated || !participantId) return;
@@ -328,6 +331,8 @@ export function LearningCrewApp({ initialData }: { initialData: AppData }) {
       updating = true;
       const params = new URLSearchParams({
         participantId,
+        view: tab,
+        ...(savedIds !== undefined && savedIds.length <= 3000 ? { saved: savedIds } : {}),
         date: queryDate,
         month,
         featuredOnly: String(featuredOnly),
@@ -341,7 +346,7 @@ export function LearningCrewApp({ initialData }: { initialData: AppData }) {
     const timer = window.setInterval(update, 60000);
     window.addEventListener("focus", update);
     return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener("focus", update); };
-  }, [hydrated, participantId, queryDate, month, featuredOnly, search]);
+  }, [tab, savedIds, hydrated, participantId, queryDate, month, featuredOnly, search]);
 
   const chooseParticipant = (id: string) => {
     setBusy(true);
@@ -357,6 +362,7 @@ export function LearningCrewApp({ initialData }: { initialData: AppData }) {
   const changeParticipant = () => {
     window.localStorage.removeItem("aicrew_participant_id");
     setParticipantId("");
+    setData(initialData);
     setGrowthPage(1);
     setTab("home");
   };
@@ -374,6 +380,8 @@ export function LearningCrewApp({ initialData }: { initialData: AppData }) {
   const refresh = async () => {
     const params = new URLSearchParams({
       participantId,
+      view: tab,
+      ...(savedIds !== undefined && savedIds.length <= 3000 ? { saved: savedIds } : {}),
       date: queryDate,
       month,
       featuredOnly: String(featuredOnly),
@@ -1187,7 +1195,8 @@ export function LearningCrewApp({ initialData }: { initialData: AppData }) {
               </div>
             )}
 
-            {tab === "growth" && (
+            {tab === "growth" && busy && <p role="status">성장 기록을 불러오는 중입니다.</p>}
+            {tab === "growth" && !busy && (
               <div className="grid gap-5">
                 <section className="growth-hero">
                   <Sparkles size={30} className="shrink-0" aria-hidden="true" />

@@ -6,6 +6,8 @@ export const dynamic = "force-dynamic";
 const emptyToUndefined = (value: unknown) => value === "" ? undefined : value;
 
 const querySchema = z.object({
+  view: z.enum(["home", "feed", "growth", "submit"]).optional(),
+  saved: z.string().max(3000).regex(/^(?:[0-9]+(?:,[0-9]+)*)?$/).optional(),
   participantId: z.preprocess(emptyToUndefined, z.string().regex(/^\d+$/).optional()),
   date: z.preprocess(emptyToUndefined, z.union([z.iso.date(), z.literal("all")]).optional()),
   month: z.preprocess(emptyToUndefined, z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional()),

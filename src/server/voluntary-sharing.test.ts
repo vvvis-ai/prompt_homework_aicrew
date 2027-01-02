@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ tables: {} as Record<string, Record<string, unknown>[]>, inserted: vi.fn(), reads: vi.fn() }));
+const mocks = vi.hoisted(() => ({ tables: {} as Record<string, Record<string, unknown>[]>, inserted: vi.fn(), reads: vi.fn(), columns: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/server/password-service", () => ({ hashPassword: async () => "test-hash" }));
 vi.mock("@/server/supabase", () => ({
@@ -16,7 +16,7 @@ vi.mock("@/server/supabase", () => ({
         return { data: columns ? rows.map((row) => Object.fromEntries(columns!.map((key) => [key, row[key]]))) : rows, error: null };
       };
       const query = {
-        select: (selection?: string) => { columns = selection?.split(","); return query; }, order: () => query,
+        select: (selection?: string) => { mocks.columns(table, selection); columns = selection?.split(","); return query; }, order: () => query,
         update: (value: Record<string, unknown>) => { update = value; return query; },
         range: (from: number, to: number) => { rows = rows.slice(from, to + 1); return query; },
         eq: (key: string, value: unknown) => { rows = rows.filter((row) => row[key] === value); return query; },
@@ -293,5 +293,42 @@ describe("공통 스냅샷 재사용", () => {
     const next = await getAppData({ participantId: "10" });
     expect(next.feed).toHaveLength(1);
     expect(next.todayStatus).toBe("completed");
+  });
+});
+
+describe("종료 기수 기록 분리", () => {
+  it("홈에서 과거 상세를 읽지 않고 기수 통계와 달력·개인 기록·보관함을 유지한다", async () => {
+    vi.setSystemTime(new Date("2027-01-02T00:00:00Z"));
+    mocks.tables.submissions = Array.from({ length: 1016 }, (_, i) => ({
+      id: i + 1, challenge_id: 1, participant_id: i % 2 ? 11 : 10,
+      submitted_at: new Date(Date.UTC(2026, 8, 1 + (i % 120), 1, i % 60)).toISOString(),
+      title: "과제 " + i, description: "원본 설명", url: "https://example.com/" + i, is_featured: i === 1,
+    }));
+    const original = structuredClone(mocks.tables.submissions);
+    const participantId = "10";
+    mocks.columns.mockClear();
+    const home = await getAppData({ view: "home", participantId });
+    expect(mocks.columns.mock.calls.filter(([table]) => table === "submissions"))
+      .toEqual(Array(2).fill(["submissions", "id,participant_id,submitted_at,is_featured"]));
+    expect(home.personalRecords).toEqual([]);
+    expect(home.feed).toEqual([]);
+    const size = Buffer.byteLength(JSON.stringify(mocks.tables.dashboard_snapshot[0].payload));
+    console.info("compressed fixture bytes", size);
+    expect(size).toBeLessThan(50000);
+    const growth = await getAppData({ view: "growth", participantId });
+    expect(growth.personalRecords).toHaveLength(508);
+    expect(growth.progress).toEqual(home.progress);
+    const calendar = await getAppData({ view: "home", month: "2026-09", participantId });
+    expect(calendar.calendar[0].submissions[0].url).toBe("https://example.com/0");
+    expect(calendar.progress).toEqual(home.progress);
+    const feed = await getAppData({ view: "feed", date: "2026-09-02" });
+    expect(feed.feed.some(row => row.id === "2")).toBe(true);
+    const saved = await getAppData({ view: "feed", date: "all", saved: "2" });
+    expect(saved.feed.map(row => row.id)).toEqual(["2"]);
+    const legacy = await getAppData({ date: "all", participantId });
+    expect(legacy.feed).toHaveLength(1016);
+    expect(legacy.personalRecords).toEqual(growth.personalRecords);
+    expect(legacy.progress).toEqual(home.progress);
+    expect(mocks.tables.submissions).toEqual(original);
   });
 });

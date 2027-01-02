@@ -4,7 +4,29 @@ import type { Json } from "@/server/database.types";
 import { getSupabaseAdmin } from "@/server/supabase";
 
 // Bump when the stored snapshot's shape or calculation rules change.
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
+class QuotaExceeded extends Error {}
+
+// Store only the shared index and statistics. gzip keeps cold Worker reads
+// small even when the same dates and statuses occur thousands of times.
+async function pack(value: unknown): Promise<Json> {
+  const json = JSON.stringify(value);
+  if (json.length < 4096) return value as Json;
+  const stream = new Response(json).body!.pipeThrough(new CompressionStream("gzip"));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return { gzip: btoa(binary) };
+}
+
+async function unpack(value: Json): Promise<Json> {
+  if (!value || typeof value !== "object" || !("gzip" in value) || typeof value.gzip !== "string") return value;
+  const bytes = Uint8Array.from(atob(value.gzip), c => c.charCodeAt(0));
+  const stream = new Response(bytes).body!.pipeThrough(new DecompressionStream("gzip"));
+  return JSON.parse(await new Response(stream).text());
+}
 
 export function dashboardExpiry(now: Date, futureSubmissionTimes: string[] = []): string {
   const today = kstDateKey(now);
@@ -57,6 +79,7 @@ export async function dashboardSnapshot<T>(load: (now: Date) => Promise<Loaded<T
       if (local && isCurrent(local, new Date())) {
         const metadata = await db.from("dashboard_snapshot")
           .select(METADATA_COLUMNS).eq("id", true).single();
+        if (metadata.status === 402) throw new QuotaExceeded("Supabase quota exceeded");
         if (metadata.error) throw metadata.error;
         const now = new Date();
         if (metadata.data && matches(local, metadata.data) && isCurrent(local, now)) {
@@ -66,10 +89,16 @@ export async function dashboardSnapshot<T>(load: (now: Date) => Promise<Loaded<T
       }
       const result = await db.from("dashboard_snapshot")
         .select("revision,payload,valid_until,format_version,built_at").eq("id", true).single();
+      if (result.status === 402) throw new QuotaExceeded("Supabase quota exceeded");
       if (result.error) throw result.error;
       cached = result.data;
-    } catch {
+      if (cached?.payload && isCurrent(cached, new Date())) {
+        cached = { ...cached, payload: await unpack(cached.payload) };
+      }
+    } catch (error) {
       localSnapshot = undefined;
+      // A project-wide quota block also affects the source tables.
+      if (error instanceof QuotaExceeded) throw error;
       // A cache outage or a rolling schema deployment must not take the feed down.
       console.warn("dashboard cache read unavailable; using fresh data");
       break;
@@ -85,13 +114,15 @@ export async function dashboardSnapshot<T>(load: (now: Date) => Promise<Loaded<T
     if (Date.parse(loaded.validUntil) <= Date.now()) continue;
     try {
       const result = await db.from("dashboard_snapshot").update({
-        payload: loaded.value as unknown as Json,
+        payload: await pack(loaded.value),
         format_version: FORMAT_VERSION,
         valid_until: loaded.validUntil,
         built_at: now.toISOString(),
       }).eq("id", true).eq("revision", cached.revision).select("revision").maybeSingle();
       if (result.error) throw result.error;
       if (!result.data) continue; // A source changed while we were reading it.
+      localSnapshot = { revision: cached.revision, format_version: FORMAT_VERSION,
+        valid_until: loaded.validUntil, built_at: now.toISOString(), payload: loaded.value as unknown as Json };
       console.info("dashboard snapshot rebuilt");
     } catch {
       console.warn("dashboard cache write unavailable; using fresh data");
